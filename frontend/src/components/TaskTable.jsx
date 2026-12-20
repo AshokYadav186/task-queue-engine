@@ -1,311 +1,111 @@
 import React, { useState } from 'react';
-import {
-  Clock,
-  Cpu,
-  CheckCircle2,
-  RefreshCw,
-  AlertOctagon,
-  Search,
-  ChevronDown,
-  ChevronUp,
-  Eye,
-  Filter,
-  Layers,
-  ArrowUpDown
-} from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Inbox, Search, ListFilter, Trash2, ArrowUp, Copy } from 'lucide-react';
+import { statuses, types, taskSummary, isActive, attempts, time } from '../queue';
 
-export default function TaskTable({ jobs, onInspectJob }) {
-  const [filter, setFilter] = useState('ALL');
+function TaskRow({ job, onInspect }) {
+  const { icon: Icon, name } = types[job.type];
+  const high = job.priority === 'HIGH';
+  const created = new Date(job.createdAt);
+  const [copied, setCopied] = useState(false);
+  const inspect = () => onInspect(job);
+  async function copyId(event) {
+    event.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(job.id);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      inspect();
+    }
+  }
+
+  return <tr onClick={inspect}>
+    <td>
+      <button className="task-name" onClick={event => { event.stopPropagation(); inspect(); }}>
+        <span className={'type-icon ' + job.type}><Icon /></span>
+        <span>{name}<small>{taskSummary(job)}</small></span>
+      </button>
+    </td>
+    <td className="id-cell">
+      <button title={job.id} onClick={copyId} aria-label={'Copy ID ' + job.id}>
+        {copied ? 'Copied' : job.id.slice(4, 12)}<Copy />
+      </button>
+    </td>
+    <td><span className={'badge ' + job.status}>{statuses[job.status]}</span>
+      {job.status === 'RETRY_SCHEDULED' && <small>Next at {time(job.nextRetryAt)}</small>}
+    </td>
+    <td className="priority-cell">{high ? <span className="high"><ArrowUp />High</span> : 'Normal'}</td>
+    <td className="attempts-cell">{attempts(job)} / {job.maxRetries}</td>
+    <td className="date-cell" title={created.toLocaleString()}>
+      {created.toDateString() === new Date().toDateString() ? time(created) :
+        created.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+    </td>
+    <td className="chevron"><ChevronRight /></td>
+  </tr>;
+}
+
+export default function TaskTable({ jobs, page, ready, offline, onInspect, onNew, onClear }) {
+  const deadLetter = page === 'dead-letter';
+  const overview = page === 'overview';
   const [search, setSearch] = useState('');
-  const [expandedJobId, setExpandedJobId] = useState(null);
-
-  const filterTabs = [
-    { id: 'ALL', label: 'All Tasks', count: jobs.length },
-    { id: 'PENDING', label: 'Pending', count: jobs.filter(j => j.status === 'PENDING').length },
-    { id: 'PROCESSING', label: 'Processing', count: jobs.filter(j => j.status === 'PROCESSING').length },
-    { id: 'COMPLETED', label: 'Completed', count: jobs.filter(j => j.status === 'COMPLETED').length },
-    { id: 'RETRY_SCHEDULED', label: 'Retry', count: jobs.filter(j => j.status === 'RETRY_SCHEDULED').length },
-    { id: 'FAILED', label: 'DLQ', count: jobs.filter(j => j.status === 'FAILED').length },
-  ];
-
-  const filteredJobs = jobs.filter((job) => {
-    const matchesFilter = filter === 'ALL' || job.status === filter;
-    if (!matchesFilter) return false;
-
-    if (!search.trim()) return true;
-    const query = search.toLowerCase();
-    const idMatch = job.id.toLowerCase().includes(query);
-    const typeMatch = job.type.toLowerCase().includes(query);
-    const errorMatch = (job.lastError || '').toLowerCase().includes(query);
-    const payloadMatch = JSON.stringify(job.payload || {}).toLowerCase().includes(query);
-
-    return idMatch || typeMatch || errorMatch || payloadMatch;
+  const [status, setStatus] = useState(({ '#tasks/active': 'ACTIVE', '#tasks/completed': 'COMPLETED' })[location.hash] || 'ALL');
+  const [index, setIndex] = useState(0);
+  const query = search.trim().toLowerCase();
+  const counts = {};
+  for (const job of jobs) counts[job.status] = (counts[job.status] || 0) + 1;
+  const filtered = jobs.filter(job => {
+    if (deadLetter && job.status !== 'FAILED') return false;
+    if (status === 'ACTIVE' ? !isActive(job) : status !== 'ALL' && status !== job.status) return false;
+    return !query || [job.id, job.type, types[job.type].name, job.lastError, JSON.stringify(job.payload)]
+      .some(value => value?.toLowerCase().includes(query));
   });
+  const size = overview ? 6 : 15;
+  const current = Math.min(index, Math.max(0, Math.ceil(filtered.length / size) - 1));
+  const start = current * size;
+  const filtering = !!query || status !== 'ALL';
+  const emptyTitle = !ready ? (offline ? 'Unable to load tasks' : 'Loading tasks…') :
+    filtering ? 'No matching tasks' : deadLetter ? 'No failed tasks' : 'No tasks yet';
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'PENDING':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-amber-500/10 text-amber-400 border border-amber-500/30">
-            <Clock className="w-3 h-3" /> Pending
-          </span>
-        );
-      case 'PROCESSING':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 animate-pulse">
-            <Cpu className="w-3 h-3 animate-spin-slow" /> Processing
-          </span>
-        );
-      case 'COMPLETED':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-3 h-3" /> Completed
-          </span>
-        );
-      case 'RETRY_SCHEDULED':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-purple-500/10 text-purple-400 border border-purple-500/30">
-            <RefreshCw className="w-3 h-3 animate-spin-slow" /> Retry
-          </span>
-        );
-      case 'FAILED':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium bg-rose-500/10 text-rose-400 border border-rose-500/30">
-            <AlertOctagon className="w-3 h-3" /> DLQ
-          </span>
-        );
-      default:
-        return <span className="font-mono text-slate-500 text-xs">{status}</span>;
-    }
-  };
-
-  const getDuration = (job) => {
-    if (job.status === 'COMPLETED' && job.createdAt && job.completedAt) {
-      const diff = new Date(job.completedAt) - new Date(job.createdAt);
-      return `${diff}ms`;
-    }
-    if (job.status === 'PROCESSING') {
-      return 'running...';
-    }
-    return '—';
-  };
-
-  return (
-    <div className="console-panel rounded-lg border border-[#1E293B] overflow-hidden">
-      {/* Table Controls Header */}
-      <div className="p-4 border-b border-[#1E293B] flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#0E1524]/60">
-        <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-cyan-400" />
-          <h2 className="text-xs font-mono font-bold text-white uppercase tracking-wider">
-            Queue Activity &amp; Task Telemetry
-          </h2>
-          <span className="text-xs font-mono text-slate-500">
-            ({filteredJobs.length} of {jobs.length})
-          </span>
-        </div>
-
-        {/* Filter Pills and Search */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Status Tabs */}
-          <div className="flex items-center bg-[#0B0F19] rounded-md p-1 border border-[#1E293D] overflow-x-auto">
-            {filterTabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setFilter(tab.id)}
-                className={`px-2.5 py-1 rounded text-xs font-mono font-medium transition whitespace-nowrap ${
-                  filter === tab.id
-                    ? 'bg-[#1E293B] text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {tab.label} <span className="text-[10px] text-slate-500">({tab.count})</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Search Input */}
-          <div className="relative min-w-[220px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search ID, payload, error..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-[#0B0F19] border border-[#1E293D] rounded-md pl-8 pr-3 py-1.5 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Table Content */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs font-mono">
-          <thead>
-            <tr className="border-b border-[#1E293B] bg-[#0A0E17] text-slate-400 text-[11px]">
-              <th className="py-2.5 px-4 font-semibold">TASK ID</th>
-              <th className="py-2.5 px-3 font-semibold">TYPE</th>
-              <th className="py-2.5 px-3 font-semibold">PRIORITY</th>
-              <th className="py-2.5 px-3 font-semibold">STATUS</th>
-              <th className="py-2.5 px-3 font-semibold">ATTEMPTS</th>
-              <th className="py-2.5 px-3 font-semibold">CREATED</th>
-              <th className="py-2.5 px-3 font-semibold">DURATION</th>
-              <th className="py-2.5 px-4 font-semibold text-right">ACTIONS</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#1E293B]/70">
-            {filteredJobs.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="text-center py-10 text-slate-500 italic">
-                  No tasks match the active filters.
-                </td>
-              </tr>
-            ) : (
-              filteredJobs.map((job) => {
-                const isExpanded = expandedJobId === job.id;
-                return (
-                  <React.Fragment key={job.id}>
-                    <tr className="hover:bg-[#151D30]/60 transition">
-                      {/* Task ID */}
-                      <td className="py-2.5 px-4 font-bold text-cyan-300">
-                        <button
-                          onClick={() => onInspectJob(job)}
-                          className="hover:underline flex items-center gap-1.5"
-                          title="Click to view full JSON inspector"
-                        >
-                          {job.id}
-                        </button>
-                      </td>
-
-                      {/* Type */}
-                      <td className="py-2.5 px-3">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                          job.type === 'EMAIL'
-                            ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                            : job.type === 'IMAGE'
-                            ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
-                            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                        }`}>
-                          {job.type}
-                        </span>
-                      </td>
-
-                      {/* Priority */}
-                      <td className="py-2.5 px-3">
-                        {job.priority === 'HIGH' ? (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                            HIGH
-                          </span>
-                        ) : (
-                          <span className="text-slate-500 text-[11px]">NORMAL</span>
-                        )}
-                      </td>
-
-                      {/* Status */}
-                      <td className="py-2.5 px-3">
-                        {getStatusBadge(job.status)}
-                      </td>
-
-                      {/* Attempts */}
-                      <td className="py-2.5 px-3">
-                        <span className={`${job.attempts > 0 ? 'text-purple-300 font-bold' : 'text-slate-400'}`}>
-                          {job.attempts}/{job.maxRetries}
-                        </span>
-                      </td>
-
-                      {/* Created */}
-                      <td className="py-2.5 px-3 text-slate-400 text-[11px]">
-                        {job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : '—'}
-                      </td>
-
-                      {/* Duration */}
-                      <td className="py-2.5 px-3 text-slate-300 text-[11px]">
-                        {getDuration(job)}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-2.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => onInspectJob(job)}
-                            className="p-1 rounded bg-[#111827] hover:bg-slate-800 text-slate-300 hover:text-white border border-[#1E293D] transition"
-                            title="Inspect Task Details"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => setExpandedJobId(isExpanded ? null : job.id)}
-                            className="p-1 rounded bg-[#111827] hover:bg-slate-800 text-slate-300 hover:text-white border border-[#1E293D] transition"
-                            title={isExpanded ? 'Collapse' : 'Expand payload inline'}
-                          >
-                            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-
-                    {/* Expandable Inline Row */}
-                    {isExpanded && (
-                      <tr className="bg-[#090D16] border-y border-[#1E293B]">
-                        <td colSpan={8} className="p-4">
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
-                            {/* Payload */}
-                            <div>
-                              <span className="text-slate-400 font-semibold block mb-1">
-                                Task Payload (Redis Hash Data):
-                              </span>
-                              <pre className="p-2.5 rounded bg-[#0D1321] border border-[#1E293D] text-cyan-300 overflow-x-auto text-[11px]">
-                                {JSON.stringify(job.payload, null, 2)}
-                              </pre>
-                            </div>
-
-                            {/* Execution Result or Error */}
-                            <div>
-                              <span className="text-slate-400 font-semibold block mb-1">
-                                Execution Result / Error State:
-                              </span>
-                              <div className="p-2.5 rounded bg-[#0D1321] border border-[#1E293D] min-h-[70px]">
-                                {job.result ? (
-                                  <pre className="text-emerald-300 text-[11px]">
-                                    {typeof job.result === 'string' ? job.result : JSON.stringify(job.result, null, 2)}
-                                  </pre>
-                                ) : job.lastError ? (
-                                  <span className="text-rose-400">{job.lastError}</span>
-                                ) : (
-                                  <span className="text-slate-500 italic">No output generated yet.</span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Error Log history if present */}
-                          {job.errorLog && job.errorLog.length > 0 && (
-                            <div className="mt-3 pt-2 border-t border-[#1E293B]">
-                              <span className="text-rose-400 font-semibold block mb-1 text-[11px]">
-                                Retry &amp; Failure History:
-                              </span>
-                              <div className="space-y-1">
-                                {job.errorLog.map((err, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="p-1.5 rounded bg-rose-950/20 border border-rose-500/20 text-rose-300 flex items-center justify-between text-[10px]"
-                                  >
-                                    <span><strong>Attempt #{err.attempt}:</strong> {err.error}</span>
-                                    <span className="text-rose-400/70">{new Date(err.timestamp).toLocaleTimeString()}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+  return <section className="panel tasks">
+    <div className="table-heading">
+      <h2>{overview ? 'Recent tasks' : deadLetter ? 'Failed tasks' : 'Task history'}
+        {ready && <span className="count">{filtered.length}</span>}
+      </h2>
+      <div className="table-tools">
+        <label className="search"><Search />
+          <input type="search" placeholder="Search tasks…" aria-label="Search tasks"
+            value={search} onChange={e => { setIndex(0); setSearch(e.target.value); }} />
+        </label>
+        {!deadLetter && <label className="select status-select">
+          <ListFilter /><select aria-label="Filter by status" value={status} onChange={e => { setStatus(e.target.value); setIndex(0); }}>
+            <option value="ALL">All statuses</option><option value="ACTIVE">In progress</option>
+            {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label} ({counts[value] || 0})</option>)}
+          </select>
+        </label>}
+        {!overview && !deadLetter && jobs.some(j => j.status === 'COMPLETED') &&
+          <button className="button clear" onClick={onClear}><Trash2 />Clear completed</button>}
       </div>
     </div>
-  );
+    <table>
+      <thead><tr><th>Task</th><th className="id-cell">Task ID</th><th>Status</th>
+        <th className="priority-cell">Priority</th><th className="attempts-cell">Attempts</th>
+        <th className="date-cell">Created</th><th className="chevron" aria-label="Details" /></tr></thead>
+      <tbody>{filtered.slice(start, start + size).map(job =>
+        <TaskRow key={job.id} job={job} onInspect={onInspect} />)}</tbody>
+    </table>
+    {!filtered.length && <div className="empty">
+      <Inbox /><h3>{emptyTitle}</h3>
+      {ready && (filtering ? <button className="link" onClick={() => { setSearch(''); setStatus('ALL'); setIndex(0); }}>Reset filters</button>
+        : deadLetter ? <p>Tasks that run out of retries will appear here.</p>
+        : <p><button className="link" onClick={onNew}>Dispatch a task</button> to see it here.</p>)}
+    </div>}
+    {!!filtered.length && <div className="table-footer">
+      <span>{start + 1}–{Math.min(start + size, filtered.length)} of {filtered.length}</span>
+      {overview && <a className="link" href="#tasks">View all tasks<ArrowRight /></a>}
+      {filtered.length > size && <div>
+        <button className="icon-button" aria-label="Previous page" disabled={!current} onClick={() => setIndex(current - 1)}><ChevronLeft /></button>
+        <button className="icon-button" aria-label="Next page" disabled={start + size >= filtered.length} onClick={() => setIndex(current + 1)}><ChevronRight /></button>
+      </div>}
+    </div>}
+  </section>;
 }

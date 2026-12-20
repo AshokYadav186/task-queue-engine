@@ -1,105 +1,71 @@
-# ⚡ Distributed Task Queue & Worker Engine
+# Queue Engine
 
-> A high-performance, fault-tolerant asynchronous background task processing engine built with **Node.js, Express, Redis v7, and React 19**. Features atomic queue polling, exponential backoff retries, dead-letter queue (DLQ) isolation, and a real-time monitoring dashboard.
+Queue Engine is a React 18 dashboard and Node.js task queue. The Express API stores task metadata in Redis and runs an embedded consumer. A separate worker can consume jobs from the same Redis instance.
 
----
+Email delivery, image resizing and report generation are **simulations**. They return example results without sending email, fetching images or creating files. The API has no authentication. Use trusted local environments.
 
-![Node.js](https://img.shields.io/badge/Node.js-20-339933?style=for-the-badge&logo=node.js&logoColor=white)
-![Express](https://img.shields.io/badge/Express.js-Backend-000000?style=for-the-badge&logo=express&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)
-![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED?style=for-the-badge&logo=docker&logoColor=white)
+## Run with Docker Compose
 
----
+From the project root, run `docker compose up --build`. Open [the dashboard](http://localhost:3001) or check [API health](http://localhost:5001/health). Compose starts Redis 7, the API, the standalone worker and the frontend. Redis data persists in a named volume.
 
-## 🏗️ System Architecture
+## Run locally without Docker
 
-```mermaid
-graph TD
-    Client[React Frontend Dashboard] -->|POST /api/jobs | API[Express API Server]
-    Client -->|GET /api/jobs & /metrics| API
-    API -->|Atomic LPUSH| RedisPending[(Redis: queue:pending)]
-    Worker[Worker Consumer Process] -->|Atomic RPOPLPUSH| RedisProcessing[(Redis: queue:processing)]
-    Worker -->|Execute Task| Handlers[Worker Handlers: Email, Image, Report]
-    Handlers -->|Success| Complete[Mark COMPLETED & LREM queue:processing]
-    Handlers -->|Error & Attempts < 3| RetryQueue[Redis Sorted Set: queue:retry]
-    Handlers -->|Error & Attempts >= 3| DLQQueue[Redis List: queue:dlq]
+Use Node.js 20 or 22 and npm. In one terminal, start the API with its embedded worker.
+
+```sh
+cd backend
+npm ci
+npm run dev
 ```
 
----
+With no Redis configuration, the API uses an in-memory store that resets when it restarts. To force this mode, set `USE_MOCK_REDIS=true` in `backend/.env`. The standalone worker cannot share that store.
 
-## ⚡ Core Engineering Features
+In another terminal, start the dashboard.
 
-- 🔐 **Atomic Queue Operations**: Uses Redis `RPOPLPUSH` to atomically move tasks from `queue:pending` to `queue:processing`. Prevents job loss if a worker crashes mid-execution.
-- ⏳ **Exponential Backoff Retries**: Calculates delay $t = 2^{\text{attempts}} \times 1000\text{ms}$ and schedules retries in a Redis Sorted Set (`queue:retry`) using timestamp scores.
-- ☠️ **Dead-Letter Queue (DLQ)**: Permanently failed tasks ($\ge 3$ attempts) are safely isolated in `queue:dlq` to prevent poison-pill jobs from blocking system execution.
-- 🛠️ **3 Concrete Worker Handlers**:
-  1. `EMAIL`: Transactional HTML email delivery simulation.
-  2. `IMAGE`: CPU-bound image resizing and avatar thumbnail generation simulation.
-  3. `REPORT`: Database query aggregation & PDF report generation simulation.
-- 📊 **Real-time Monitoring Dashboard**: Live queue metrics, task execution inspector, expandable error logs, and one-click DLQ re-queue action.
-
----
-
-## 🔌 API Endpoint Documentation
-
-| Method | Endpoint | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/jobs` | Public | Enqueue a new async task with priority & payload |
-| `GET` | `/api/jobs` | Public | Fetch all tasks with status, payload, and retry history |
-| `POST` | `/api/jobs/dlq/retry` | Public | Move job from Dead-Letter Queue back to `queue:pending` |
-| `POST` | `/api/jobs/clear` | Public | Purge completed tasks from Redis storage |
-| `GET` | `/api/metrics` | Public | Fetch real-time queue depth & execution metrics |
-
----
-
-## 🛠️ Installation & Setup
-
-### Prerequisites
-- [Node.js v18+](https://nodejs.org/)
-- [Redis v7+](https://redis.io/) (or Docker)
-- [Docker & Docker Compose](https://www.docker.com/)
-
----
-
-### Option A: Running with Docker Compose (Recommended)
-
-```bash
-# 1. Clone & Enter Directory
-cd task-queue-engine
-
-# 2. Spin up Redis, API, Worker, and Frontend stack
-docker-compose up --build
+```sh
+cd frontend
+npm ci
+npm run dev
 ```
-- **Frontend Dashboard**: `http://localhost:3001`
-- **Backend API**: `http://localhost:5001`
 
----
+Open [localhost:3001](http://localhost:3001). Vite proxies requests under `/api` to port 5001. Set `QUEUE_API` to override the development proxy target, or `VITE_API_URL` to point the browser at a separate API origin.
 
-### Option B: Running Locally for Development
+To use a shared Redis server, set `USE_MOCK_REDIS=false` and `REDIS_URL` in the API and worker environments. To run an additional consumer, run `npm ci` and `npm run dev` in the `worker` directory.
 
-1. **Start Redis Server**:
-   ```bash
-   docker run -d --name task_queue_redis -p 6379:6379 redis:7-alpine
-   ```
+## Try the dashboard
 
-2. **Start Backend API**:
-   ```bash
-   cd backend
-   npm install
-   npm run dev
-   ```
+1. Choose **New task** or a template in **Quick dispatch**. High priority jobs go ahead of waiting jobs.
+2. Open a task to inspect its payload, result and error history. Live updates run every 2.5 seconds while the tab is visible.
+3. Enable **Simulate failure** on a new task. After the first two failures, the retry scheduler waits at least 2 and 4 seconds respectively. A third failure moves the task to **Dead letter**.
+4. Open the failed task and choose **Retry task**. This resets the attempt counter and disables simulated failure. Previous errors remain visible.
+5. Use **Tasks** to search, filter or clear completed tasks. Clearing removes all completed tasks, including those outside the filter.
 
-3. **Start Worker Process**:
-   ```bash
-   cd worker
-   npm install
-   npm run dev
-   ```
+**In progress** includes pending, processing and scheduled retries. The activity chart uses creation, completion and last dead-letter timestamps on retained tasks. Clearing completed tasks removes their history from the chart.
 
-4. **Start Frontend Dashboard**:
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
+## Queue behavior
+
+Redis `RPOPLPUSH` moves jobs from pending to processing. A sorted set stores retry deadlines. Both schedulers check deadlines and transfer due jobs in an atomic Redis script. A separate script prevents concurrent requests from retrying the same dead-letter entry twice. Jobs left in processing by a worker crash currently require manual recovery.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/jobs` | Submit an EMAIL, IMAGE or REPORT task with optional payload, priority and simulateFailure |
+| GET | `/api/jobs` | List retained tasks, newest first |
+| POST | `/api/jobs/dlq/retry` | Retry a failed task by jobId |
+| POST | `/api/jobs/clear` | Delete completed tasks |
+| GET | `/api/metrics` | Get queue depths and status counts |
+
+## Tests
+
+Install dependencies in `backend` and `frontend` first. Run these commands from the project root.
+
+```sh
+node backend/test/retryScheduler.test.js
+cd frontend
+npx playwright install chromium
+npm test
+npm run build
+```
+
+The browser suite starts a separate in-memory API and Vite server on ports 15001 and 15173. It covers dispatch, retries, task inspection, filtering, clearing, mobile layout and recovery from connection errors.

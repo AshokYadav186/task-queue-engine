@@ -6,6 +6,8 @@ node_modules/
 dist/
 build/
 */dist/
+frontend/test-results/
+frontend/playwright-report/
 
 # Environment variables
 .env

@@ -38,20 +38,17 @@ class RetryScheduler {
     // Fetch jobs ready for retry (score <= current timestamp)
     const dueJobIds = await this.redis.zrangebyscore('queue:retry', 0, now);
 
-    if (dueJobIds && dueJobIds.length > 0) {
-      for (const jobId of dueJobIds) {
-        console.log(`  🔄 [Retry Scheduler] Re-queueing due job ${jobId} to queue:pending`);
-
-        // Atomic pipeline: Remove from ZSET and Push to pending list
-        const pipeline = this.redis.pipeline();
-        pipeline.zrem('queue:retry', jobId);
-        pipeline.rpush('queue:pending', jobId);
-        pipeline.hmset(jobId, {
-          status: 'PENDING',
-          updatedAt: new Date().toISOString(),
-        });
-        await pipeline.exec();
-      }
+    for (const jobId of dueJobIds) {
+      // Both the API and standalone worker poll this set. Check the current
+      // deadline and transfer the job in one atomic operation.
+      await this.redis.eval(`
+        local due = redis.call('ZSCORE', KEYS[1], KEYS[3])
+        if not due or tonumber(due) > tonumber(ARGV[1]) then return 0 end
+        redis.call('ZREM', KEYS[1], KEYS[3])
+        redis.call('HSET', KEYS[3], 'status', 'PENDING', 'updatedAt', ARGV[2])
+        redis.call('HDEL', KEYS[3], 'nextRetryAt')
+        return redis.call('RPUSH', KEYS[2], KEYS[3])
+      `, 3, 'queue:retry', 'queue:pending', jobId, now, new Date(now).toISOString());
     }
   }
 

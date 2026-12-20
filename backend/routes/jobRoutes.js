@@ -114,20 +114,17 @@ router.post('/dlq/retry', async (req, res) => {
       return res.status(404).json({ error: 'Job not found' });
     }
 
-    // Remove from DLQ list
-    await redis.lrem('queue:dlq', 0, jobId);
-
-    // Reset status & attempts
-    const now = new Date().toISOString();
-    await redis.hmset(jobId, {
-      status: 'PENDING',
-      attempts: '0',
-      simulateFailure: 'false', // reset failure simulation on manual retry
-      updatedAt: now,
-    });
-
-    // Re-push to pending queue
-    await redis.rpush('queue:pending', jobId);
+    // Claim the failed job and return it to pending without a gap between queues.
+    const moved = await redis.eval(`
+      if redis.call('HGET', KEYS[3], 'status') ~= 'FAILED' then return 0 end
+      if redis.call('LREM', KEYS[1], 0, KEYS[3]) == 0 then return 0 end
+      redis.call('HSET', KEYS[3], 'status', 'PENDING', 'attempts', '0',
+        'simulateFailure', 'false', 'updatedAt', ARGV[1])
+      return redis.call('RPUSH', KEYS[2], KEYS[3])
+    `, 3, 'queue:dlq', 'queue:pending', jobId, new Date().toISOString());
+    if (!moved) {
+      return res.status(409).json({ error: 'This task is no longer in the dead letter queue.' });
+    }
 
     res.json({ message: `Job ${jobId} re-queued successfully from DLQ.` });
   } catch (err) {

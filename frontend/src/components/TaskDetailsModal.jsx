@@ -1,86 +1,51 @@
-import React from 'react';
-import { X, Copy, Check, Terminal, Layers, Clock, Cpu } from 'lucide-react';
+import React, { useState } from 'react';
+import { Copy } from 'lucide-react';
+import { attempts, statuses, types } from '../queue';
+import Dialog from './Dialog';
 
-export default function TaskDetailsModal({ job, onClose }) {
-  const [copied, setCopied] = React.useState(false);
+function formatResult(result) {
+  try {
+    return JSON.stringify(JSON.parse(result), null, 2);
+  } catch {
+    return result;
+  }
+}
 
-  if (!job) return null;
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(JSON.stringify(job, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-      <div className="console-panel rounded-lg border border-[#1E293B] w-full max-w-2xl bg-[#0F172A] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-        {/* Header */}
-        <div className="p-4 border-b border-[#1E293B] flex items-center justify-between bg-[#0B0F19]">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-cyan-400" />
-            <h3 className="text-xs font-mono font-bold text-white uppercase tracking-wider">
-              Task Telemetry Inspector &bull; <span className="text-cyan-300">{job.id}</span>
-            </h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto font-mono text-xs">
-          {/* Metadata Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
-            <div className="p-2.5 rounded bg-[#0B0F19] border border-[#1E293D]">
-              <span className="text-slate-500 block">TYPE</span>
-              <span className="text-slate-200 font-bold">{job.type}</span>
-            </div>
-            <div className="p-2.5 rounded bg-[#0B0F19] border border-[#1E293D]">
-              <span className="text-slate-500 block">STATUS</span>
-              <span className="text-cyan-300 font-bold">{job.status}</span>
-            </div>
-            <div className="p-2.5 rounded bg-[#0B0F19] border border-[#1E293D]">
-              <span className="text-slate-500 block">ATTEMPTS</span>
-              <span className="text-slate-200 font-bold">{job.attempts}/{job.maxRetries}</span>
-            </div>
-            <div className="p-2.5 rounded bg-[#0B0F19] border border-[#1E293D]">
-              <span className="text-slate-500 block">PRIORITY</span>
-              <span className="text-slate-200 font-bold">{job.priority}</span>
-            </div>
-          </div>
-
-          {/* Raw JSON Payload */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-slate-400 font-semibold text-[11px]">Full Redis Hash State:</span>
-              <button
-                onClick={handleCopy}
-                className="flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 transition"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copied' : 'Copy JSON'}</span>
-              </button>
-            </div>
-            <pre className="p-3 rounded bg-[#0B0F19] border border-[#1E293D] text-slate-200 text-[11px] overflow-x-auto max-h-60">
-              {JSON.stringify(job, null, 2)}
-            </pre>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="p-3 border-t border-[#1E293B] bg-[#0B0F19] flex justify-end">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono transition"
-          >
-            Close Inspector
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+export default function TaskDetailsModal({ job, onRetry, ...props }) {
+  const [copy, setCopy] = useState('Copy JSON');
+  if (!job) return <Dialog title="Task details" {...props}>This task has been removed.</Dialog>;
+  const json = JSON.stringify(job, null, 2);
+  async function copyJob() {
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopy('Copied');
+    } catch {
+      setCopy('Select the JSON below to copy');
+    }
+  }
+  return <Dialog {...props} title={types[job.type].name} action={job.status === 'FAILED' && 'Retry task'} onSubmit={onRetry}>
+    <code>{job.id}</code>
+    <dl>
+      <dt>Status</dt><dd className={'badge ' + job.status}>{statuses[job.status]}</dd>
+      <dt>Priority</dt><dd>{job.priority === 'HIGH' ? 'High' : 'Normal'}</dd>
+      <dt>Attempts</dt><dd>{attempts(job)} of {job.maxRetries}</dd>
+      <dt>Created</dt><dd>{new Date(job.createdAt).toLocaleString()}</dd>
+      {job.status === 'RETRY_SCHEDULED' && <><dt>Next retry</dt><dd>{new Date(job.nextRetryAt).toLocaleString()}</dd></>}
+      {job.completedAt && <>
+        <dt>Completed</dt><dd>{new Date(job.completedAt).toLocaleString()}</dd>
+        <dt>Total time</dt><dd>{((Date.parse(job.completedAt) - Date.parse(job.createdAt)) / 1000).toFixed(2)} s</dd>
+      </>}
+    </dl>
+    <h3>Payload</h3>
+    <pre>{JSON.stringify(job.payload, null, 2)}</pre>
+    {job.result && <><h3>Result</h3><pre>{formatResult(job.result)}</pre></>}
+    {job.errorLog.length > 0 && <>
+      <h3>Error history</h3>
+      {job.errorLog.map(({ timestamp, attempt, error }, i) => <p className="error-log" key={i}>
+        <b>Attempt {attempt} · {new Date(timestamp).toLocaleTimeString()}</b><br />{error}
+      </p>)}
+    </>}
+    <div className="row"><h3>Task data</h3><button className="link" type="button" onClick={copyJob}><Copy />{copy}</button></div>
+    <details><summary>View JSON</summary><pre>{json}</pre></details>
+  </Dialog>;
 }
