@@ -42,6 +42,14 @@ To use a shared Redis server, set `USE_MOCK_REDIS=false` and `REDIS_URL` in the 
 
 **In progress** includes pending, processing and scheduled retries. The activity chart uses creation, completion and last dead-letter timestamps on retained tasks. Clearing completed tasks removes their history from the chart.
 
+### When Redis is unavailable
+
+The dashboard offers **Use temporary queue**. This keeps your draft open. Click **Dispatch task** to send it to a separate in-memory worker on the API server. The banner stays visible until you choose **Switch to Redis**. The selection stays in the current browser tab across reloads.
+
+Temporary jobs are shared by users of that API process, disappear on restart and never transfer to Redis. Use sample data only. In a deployment with multiple API instances each has its own temporary queue.
+
+The API keeps reconnecting to Redis. Check `GET /health` for `queue` and, when degraded, `reason`. Check the Redis endpoint, credentials, port and TLS settings on the API host. A missing confirmation can mean the server processed the request but the response was lost. Resubmitting the same open draft reuses its request ID.
+
 ## Queue behavior
 
 Redis `RPOPLPUSH` moves jobs from pending to processing. A sorted set stores retry deadlines. Both schedulers check deadlines and transfer due jobs in an atomic Redis script. A separate script prevents concurrent requests from retrying the same dead-letter entry twice. Jobs left in processing by a worker crash currently require manual recovery.
@@ -50,11 +58,13 @@ Redis `RPOPLPUSH` moves jobs from pending to processing. A sorted set stores ret
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/api/jobs` | Submit an EMAIL, IMAGE or REPORT task with optional payload, priority and simulateFailure |
+| POST | `/api/jobs` | Submit an EMAIL, IMAGE or REPORT task with optional payload, priority, simulateFailure and requestId (UUIDv4) |
 | GET | `/api/jobs` | List retained tasks, newest first |
 | POST | `/api/jobs/dlq/retry` | Retry a failed task by jobId |
 | POST | `/api/jobs/clear` | Delete completed tasks |
 | GET | `/api/metrics` | Get queue depths and status counts |
+
+The same operations under `/api/temporary` address the temporary queue. Requests to the primary queue return HTTP 503 with `QUEUE_UNAVAILABLE` during a Redis outage. A repeated request ID reuses the job while it is retained in that queue.
 
 ## Tests
 
@@ -62,6 +72,7 @@ Install dependencies in `backend` and `frontend` first. Run these commands from 
 
 ```sh
 node backend/test/retryScheduler.test.js
+node backend/test/dispatch.test.js
 cd frontend
 npx playwright install chromium
 npm test

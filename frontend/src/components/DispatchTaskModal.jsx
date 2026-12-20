@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { types } from '../queue';
 import Dialog from './Dialog';
 
-export default function DispatchTaskModal({ initialType, onSubmit, ...props }) {
+export default function DispatchTaskModal({ initialType, onSubmit, temporary, onUseTemporary, ...props }) {
   const [type, setType] = useState(initialType);
+  const submission = useRef(null);
 
   function submit(form) {
     const { priority, simulateFailure, ...payload } = Object.fromEntries(form);
@@ -11,11 +12,25 @@ export default function DispatchTaskModal({ initialType, onSubmit, ...props }) {
       payload.width = Number(payload.width);
       payload.height = Number(payload.height);
     }
-    onSubmit({ type, priority, simulateFailure: !!simulateFailure, payload });
+    const task = { type, priority, simulateFailure: !!simulateFailure, payload };
+    const draft = JSON.stringify([temporary, task]);
+    // Reuse the ID when resubmitting an unchanged form after a lost response.
+    if (submission.current?.draft !== draft) {
+      submission.current = { draft, requestId: crypto.randomUUID?.() };
+    }
+    onSubmit({ ...task, requestId: submission.current.requestId });
   }
 
-  return <Dialog {...props} title="New task" action="Dispatch task" onSubmit={submit}>
+  return <Dialog {...props} title="New task" action="Dispatch task" onSubmit={submit}
+    error={onUseTemporary ? null : props.error}>
     <p>These jobs run in a simulator. No email is sent and no files are created.</p>
+    {temporary && <p className="queue-note temporary">
+      <b>Temporary queue.</b> This task will disappear on server restart and will not sync to Redis.
+    </p>}
+    {onUseTemporary && <div className="queue-note temporary" role="alert">
+      <p><b>{props.error ? 'Redis did not confirm this task.' : 'Redis is unavailable.'}</b> You can use a separate queue that resets on server restart.</p>
+      <button type="button" className="link" disabled={props.busy} onClick={onUseTemporary}>Use temporary queue</button>
+    </div>}
     <div className="type-tabs">
       {Object.entries(types).map(([id, { icon: Icon, label }]) =>
         <button key={id} type="button" className="button" aria-pressed={type === id} onClick={() => setType(id)}>

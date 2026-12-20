@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Plus, AlertCircle, CheckCircle2, ChevronRight, Clock3 } from 'lucide-react';
+import { Plus, AlertCircle, CheckCircle2, ChevronRight, Clock3, Database } from 'lucide-react';
 import DashboardHeader from './components/DashboardHeader';
 import SystemHealth from './components/SystemHealth';
 import QueueMetrics from './components/QueueMetrics';
@@ -21,12 +21,14 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const [live, setLive] = useState(true);
   const [updated, setUpdated] = useState(null);
-  const [offline, setOffline] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [temporary, setTemporary] = useState(() => sessionStorage.getItem('queueMode') === 'temporary');
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useState(null);
   const pending = useRef(null);
+  const write = useRef(null);
 
   // Use one snapshot for totals, activity and rows, including when polling is paused.
   const refresh = useCallback(async () => {
@@ -35,24 +37,25 @@ export default function App() {
     pending.current = controller;
     const timer = setTimeout(() => controller.abort('timeout'), 10000);
     try {
-      const data = await request('', null, controller.signal);
+      const data = await request('', null, { temporary, signal: controller.signal });
+      if (pending.current !== controller) return;
       if (!Array.isArray(data.jobs)) throw new Error('Missing task list');
       setJobs(data.jobs);
       setUpdated(new Date());
-      setOffline(false);
-    } catch {
-      if (!controller.signal.aborted || controller.signal.reason === 'timeout') setOffline(true);
+      setLoadError(null);
+    } catch (error) {
+      if (!controller.signal.aborted || controller.signal.reason === 'timeout') setLoadError(error);
     } finally {
       clearTimeout(timer);
       if (pending.current === controller) pending.current = null;
     }
-  }, []);
+  }, [temporary]);
 
   useEffect(() => {
     const navigate = () => {
       setRoute(location.hash);
       setDialog(null);
-      setActionError('');
+      setActionError(null);
       window.scrollTo(0, 0);
     };
     window.addEventListener('hashchange', navigate);
@@ -77,18 +80,35 @@ export default function App() {
     return () => clearTimeout(id);
   }, [notice]);
 
-  async function perform(action, message) {
-    if (busy) return;
+  function switchQueue(useTemporary) {
+    pending.current?.abort();
+    sessionStorage.setItem('queueMode', useTemporary ? 'temporary' : 'primary');
+    setTemporary(useTemporary);
+    setJobs([]);
+    setUpdated(null);
+    setNotice('');
+    setLoadError(null);
+    setActionError(null);
+  }
+
+  async function perform(path, body, message) {
+    if (write.current) return;
+    const controller = new AbortController();
+    write.current = controller;
+    // Give a sleeping API time to start. Redis has its own shorter deadline.
+    const timer = setTimeout(() => controller.abort(), 65000);
     setBusy(true);
-    setActionError('');
+    setActionError(null);
     try {
-      await action();
+      await request(path, body, { temporary, signal: controller.signal });
       setDialog(null);
       setNotice(message);
-      await refresh();
+      refresh();
     } catch (error) {
-      setActionError(error.message);
+      setActionError(error);
     } finally {
+      clearTimeout(timer);
+      write.current = null;
       setBusy(false);
     }
   }
@@ -96,9 +116,12 @@ export default function App() {
   const openTask = (type = 'EMAIL') => setDialog({ kind: 'new', type });
   const selected = jobs.find(job => job.id === dialog?.id);
   const modalProps = {
-    busy, error: actionError,
-    onClose: () => { setDialog(null); setActionError(''); },
+    busy, error: actionError?.message,
+    onStop: () => write.current?.abort(),
+    onClose: () => { setDialog(null); setActionError(null); },
   };
+  const offline = !!loadError;
+  const redisUnavailable = !temporary && (loadError?.code === 'QUEUE_UNAVAILABLE' || actionError?.code === 'QUEUE_UNAVAILABLE');
   const overview = page === 'overview';
   const deadLetter = page === 'dead-letter';
   const completed = jobs.filter(job => job.status === 'COMPLETED').length;
@@ -116,8 +139,15 @@ export default function App() {
         </div>
         <button className="button primary" onClick={() => openTask()}><Plus />New task</button>
       </div>
-      {offline && <div role="alert" className="alert"><AlertCircle />Queue unavailable. {updated && 'Showing the last successful update.'}
-        <button onClick={refresh}>Try again</button></div>}
+      {temporary && <div className="queue-banner temporary" role="status">
+        <Database /><span><b>Temporary queue.</b> Tasks are shared on this server, disappear on restart and never sync to Redis.</span>
+        <button disabled={busy} onClick={() => switchQueue(false)}>Switch to Redis</button>
+      </div>}
+      {offline && <div role="alert" className="queue-banner alert">
+        <AlertCircle /><span>{redisUnavailable ? 'Redis is unavailable.' : 'Queue unavailable.'} {updated && 'Showing the last successful update.'}</span>
+        <button onClick={refresh}>Try again</button>
+        {redisUnavailable && <button disabled={busy} onClick={() => switchQueue(true)}>Use temporary queue</button>}
+      </div>}
       {overview && <>
         <SystemHealth jobs={jobs} ready={!!updated} completed={completed} failed={failed} />
         <div className="insights">
@@ -133,16 +163,17 @@ export default function App() {
         </div>
       </>}
       {deadLetter && <p>Tasks that failed all attempts appear here. Retrying resets the attempt count and turns off simulated failure.</p>}
-      <TaskTable key={route} jobs={jobs} page={page} ready={!!updated} offline={offline}
+      <TaskTable key={route + temporary} jobs={jobs} page={page} ready={!!updated} offline={offline}
         onInspect={job => setDialog({ kind: 'details', id: job.id })}
         onClear={() => setDialog({ kind: 'clear' })} onNew={() => openTask()} />
     </main>
     {dialog?.kind === 'new' && <DispatchTaskModal {...modalProps} initialType={dialog.type}
-      onSubmit={task => perform(() => request('', task), 'Task added to the queue')} />}
+      temporary={temporary} onUseTemporary={redisUnavailable && (!actionError || actionError.code === 'QUEUE_UNAVAILABLE') ? () => switchQueue(true) : null}
+      onSubmit={task => perform('', task, temporary ? 'Task added to the temporary queue' : 'Task added to the queue')} />}
     {dialog?.kind === 'details' && <TaskDetailsModal {...modalProps} job={selected}
-      onRetry={() => perform(() => request('/dlq/retry', { jobId: selected.id }), 'Task queued for another attempt')} />}
+      onRetry={() => perform('/dlq/retry', { jobId: selected.id }, 'Task queued for another attempt')} />}
     {dialog?.kind === 'clear' && <Dialog {...modalProps} title="Clear completed tasks?"
-      action="Clear completed" danger onSubmit={() => perform(() => request('/clear', {}), 'Completed tasks cleared')}>
+      action="Clear completed" danger onSubmit={() => perform('/clear', {}, 'Completed tasks cleared')}>
       <p>This permanently removes all completed tasks ({completed} now), including those outside the current filter, and their activity history.</p>
     </Dialog>}
     {dialog?.kind === 'guide' && <Dialog {...modalProps} title="Queue guide">

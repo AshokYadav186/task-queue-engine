@@ -19,6 +19,7 @@ class TaskQueueConsumer {
 
     // Start background loop for retry scheduler polling (every 1 second)
     setInterval(() => {
+      if (this.redis.status && this.redis.status !== 'ready') return;
       this.retryScheduler.pollAndRequeueDueJobs().catch((err) => {
         console.error('Retry Scheduler Poll Error:', err.message);
       });
@@ -27,6 +28,10 @@ class TaskQueueConsumer {
     // Main queue consumer loop
     while (this.isRunning) {
       try {
+        if (this.redis.status && this.redis.status !== 'ready') {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          continue;
+        }
         // Non-blocking atomic pop from queue:pending to queue:processing
         const jobId = await this.redis.rpoplpush('queue:pending', 'queue:processing');
 

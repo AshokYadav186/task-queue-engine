@@ -1,5 +1,4 @@
 const express = require('express');
-const redis = require('../config/redis');
 
 const router = express.Router();
 
@@ -7,8 +6,9 @@ const router = express.Router();
  * @route   GET /api/metrics
  * @desc    Fetch real-time queue depth metrics and state counters
  */
-router.get('/', async (req, res) => {
+router.get('/', async (req, res, next) => {
   try {
+    const { redis } = req;
     const [pendingCount, processingCount, dlqCount, retryCount, totalJobs] = await Promise.all([
       redis.llen('queue:pending'),
       redis.llen('queue:processing'),
@@ -27,6 +27,7 @@ router.get('/', async (req, res) => {
       jobIds.forEach((id) => pipeline.hget(id, 'status'));
       const statuses = await pipeline.exec();
       statuses.forEach(([err, status]) => {
+        if (err) throw err;
         if (status === 'COMPLETED') completedCount++;
         if (status === 'FAILED') failedCount++;
       });
@@ -45,8 +46,7 @@ router.get('/', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
-    console.error('Metrics Fetch Error:', err);
-    res.status(500).json({ error: 'Failed to fetch queue metrics' });
+    next(err);
   }
 });
 

@@ -46,6 +46,8 @@ test('dispatch all types, watch a failure, retry, filter and clear', async ({ pa
   await page.screenshot({ path: testInfo.outputPath('overview.png'), fullPage: true });
 
   await page.getByRole('link', { name: /Dead letter/ }).click();
+  await expect(page.getByRole('heading', { name: 'Dead letter queue' })).toBeVisible();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
   await page.locator('tbody tr').click();
   await expect(page.locator('.error-log')).toHaveCount(3);
   await button('Retry task').click();

@@ -1,6 +1,5 @@
 const express = require('express');
-const { v4: uuidv4 } = require('uuid');
-const redis = require('../config/redis');
+const { v4: uuidv4, validate, version } = require('uuid');
 
 const router = express.Router();
 
@@ -11,17 +10,25 @@ const VALID_JOB_TYPES = ['EMAIL', 'IMAGE', 'REPORT'];
  * @route   POST /api/jobs
  * @desc    Enqueue a new task into the Redis pending queue
  */
-router.post('/', async (req, res) => {
+router.post('/', async (req, res, next) => {
   try {
-    const { type, payload, priority = 'NORMAL', simulateFailure = false } = req.body;
+    const { redis } = req;
+    const { type, payload, priority = 'NORMAL', simulateFailure = false, requestId } = req.body;
 
-    if (!type || !VALID_JOB_TYPES.includes(type.toUpperCase())) {
+    if (typeof type !== 'string' || !VALID_JOB_TYPES.includes(type.toUpperCase())) {
       return res.status(400).json({
         error: `Invalid job type. Must be one of: ${VALID_JOB_TYPES.join(', ')}`,
       });
     }
 
-    const jobId = `job:${uuidv4()}`;
+    if (requestId !== undefined && (!validate(requestId) || version(requestId) !== 4)) {
+      return res.status(400).json({ error: 'requestId must be a version 4 UUID.' });
+    }
+    if (!['NORMAL', 'HIGH'].includes(priority)) {
+      return res.status(400).json({ error: 'Invalid priority.' });
+    }
+
+    const jobId = `job:${requestId?.toLowerCase() || uuidv4()}`;
     const now = new Date().toISOString();
 
     const jobData = {
@@ -38,17 +45,25 @@ router.post('/', async (req, res) => {
       errorLog: JSON.stringify([]),
     };
 
-    // 1. Save job metadata in Redis Hash
-    await redis.hmset(jobId, jobData);
-
-    // 2. Add job ID to global index set for easy querying
-    await redis.sadd('jobs:all', jobId);
-
-    // 3. Push job ID into pending queue
-    if (priority === 'HIGH') {
-      await redis.rpush('queue:pending', jobId); // High priority near front
-    } else {
-      await redis.lpush('queue:pending', jobId);
+    // One round trip. A retry after a lost response must not push the ID twice.
+    const created = await redis.eval(`
+      if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+      local expand = unpack or table.unpack
+      redis.call('HSET', KEYS[1], expand(ARGV, 2))
+      redis.call('SADD', KEYS[2], KEYS[1])
+      if ARGV[1] == 'HIGH' then
+        redis.call('RPUSH', KEYS[3], KEYS[1])
+      else
+        redis.call('LPUSH', KEYS[3], KEYS[1])
+      end
+      return 1
+    `, 3, jobId, 'jobs:all', 'queue:pending', priority, ...Object.entries(jobData).flat());
+    if (!created) {
+      const existing = await redis.hgetall(jobId);
+      if (existing.type !== jobData.type || existing.payload !== jobData.payload || existing.priority !== priority) {
+        return res.status(409).json({ error: 'This request ID was already used for another task.' });
+      }
+      return res.json({ message: 'Task already submitted', job: { ...existing, payload: payload || {} } });
     }
 
     res.status(201).json({
@@ -56,8 +71,7 @@ router.post('/', async (req, res) => {
       job: { ...jobData, payload: payload || {} },
     });
   } catch (err) {
-    console.error('Enqueue Error:', err);
-    res.status(500).json({ error: 'Failed to enqueue job' });
+    next(err);
   }
 });
 
@@ -65,8 +79,9 @@ router.post('/', async (req, res) => {
  * @route   GET /api/jobs
  * @desc    List all jobs stored in Redis with formatted metadata
  */
-router.get('/', async (req, res) => {
+router.get('/', async (req, res, next) => {
   try {
+    const { redis } = req;
     const jobIds = await redis.smembers('jobs:all');
     if (!jobIds || jobIds.length === 0) {
       return res.json({ jobs: [] });
@@ -78,7 +93,8 @@ router.get('/', async (req, res) => {
 
     const jobs = results
       .map(([err, job]) => {
-        if (err || !job || !job.id) return null;
+        if (err) throw err;
+        if (!job || !job.id) return null;
         return {
           ...job,
           payload: job.payload ? JSON.parse(job.payload) : {},
@@ -93,8 +109,7 @@ router.get('/', async (req, res) => {
 
     res.json({ jobs });
   } catch (err) {
-    console.error('Fetch Jobs Error:', err);
-    res.status(500).json({ error: 'Failed to fetch jobs' });
+    next(err);
   }
 });
 
@@ -102,8 +117,9 @@ router.get('/', async (req, res) => {
  * @route   POST /api/jobs/dlq/retry
  * @desc    Re-queue a failed job from the Dead-Letter Queue (DLQ) back to pending
  */
-router.post('/dlq/retry', async (req, res) => {
+router.post('/dlq/retry', async (req, res, next) => {
   try {
+    const { redis } = req;
     const { jobId } = req.body;
     if (!jobId) {
       return res.status(400).json({ error: 'jobId is required' });
@@ -128,8 +144,7 @@ router.post('/dlq/retry', async (req, res) => {
 
     res.json({ message: `Job ${jobId} re-queued successfully from DLQ.` });
   } catch (err) {
-    console.error('DLQ Retry Error:', err);
-    res.status(500).json({ error: 'Failed to re-queue DLQ job' });
+    next(err);
   }
 });
 
@@ -137,8 +152,9 @@ router.post('/dlq/retry', async (req, res) => {
  * @route   POST /api/jobs/clear
  * @desc    Purge completed jobs or reset queues
  */
-router.post('/clear', async (req, res) => {
+router.post('/clear', async (req, res, next) => {
   try {
+    const { redis } = req;
     const jobIds = await redis.smembers('jobs:all');
     for (const id of jobIds) {
       const status = await redis.hget(id, 'status');
@@ -149,8 +165,7 @@ router.post('/clear', async (req, res) => {
     }
     res.json({ message: 'Completed jobs purged successfully.' });
   } catch (err) {
-    console.error('Clear Jobs Error:', err);
-    res.status(500).json({ error: 'Failed to clear completed jobs' });
+    next(err);
   }
 });
 

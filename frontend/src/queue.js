@@ -29,17 +29,30 @@ export function attempts(job) {
 
 export const time = date => new Date(date).toLocaleTimeString([], { hour12: false });
 
-export async function request(path = '', body, signal = AbortSignal.timeout(10000)) {
-  const base = import.meta.env.VITE_API_URL || '';
-  const response = await fetch(base + '/api/jobs' + path, {
-    signal,
-    ...(body && {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw new Error(data?.error || 'Could not reach the queue. Please try again.');
+export async function request(path, body, { temporary, signal }) {
+  const base = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  const endpoint = temporary ? '/api/temporary/jobs' : '/api/jobs';
+  let response, data;
+  try {
+    response = await fetch(base + endpoint + path, {
+      signal,
+      ...(body && {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    });
+    data = await response.json();
+  } catch {
+    if (body) {
+      throw new Error('The server did not confirm the request. Check Tasks before trying again.');
+    }
+    throw new Error('Could not reach the queue server.');
+  }
+  if (!response.ok || !data) {
+    const error = new Error(data?.error || 'Could not reach the queue. Please try again.');
+    error.code = data?.code;
+    throw error;
+  }
   return data;
 }

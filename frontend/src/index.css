@@ -200,7 +200,7 @@ dialog .row:first-child, dialog footer { padding: 16px 23px; }
 dialog .row:first-child { border-bottom: 1px solid var(--line); }
 dialog h2 { font-size: 20px; }
 dialog footer { display: flex; justify-content: flex-end; gap: 9px; border-top: 1px solid var(--line); }
-.dialog-body { padding: 20px 23px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.dialog-body { border: 0; margin: 0; min-width: 0; padding: 20px 23px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .dialog-body :is(label, h3) { display: grid; min-width: 0; font-size: 13px; gap: 6px; font-weight: 600; }
 .dialog-body :is(input:not([type=checkbox]), select) { width: 100%; height: 39px; background: white; }
 .dialog-body h3 + :is(p,pre) { margin-top: -10px; }
@@ -219,6 +219,13 @@ pre { background: #f5f6fa; }
 summary { color: var(--muted); font-size: 13px; }
 .alert { justify-content: flex-start; }
 .alert button { text-decoration: underline; flex: none; }
+.queue-note, .queue-banner { padding: 12px 14px; border-radius: 8px; font-size: 13px; }
+.queue-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.queue-banner span { flex: 1 1 250px; }
+.queue-banner button, .queue-note button { text-decoration: underline; font-weight: 600; color: inherit; }
+.queue-note button { margin-top: 6px; }
+.temporary { background: #fff4dc; color: #805215; }
+.temporary p { color: inherit; }
 .notice { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); padding: 12px 18px; border-radius: 10px; background: #242539; color: white; font-size: 13px; white-space: nowrap; }
 .notice svg { color: #7ee5bc; }
 
